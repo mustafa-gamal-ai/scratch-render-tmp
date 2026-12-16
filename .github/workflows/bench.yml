@@ -1,0 +1,25 @@
+name: bench
+on: workflow_dispatch
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: encode 60s with the real chain
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          nproc; free -g | head -2
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=1280x556:rate=30:duration=60" -f lavfi -i "sine=frequency=440:duration=60" -c:v libx264 -crf 12 -preset ultrafast -c:a aac -shortest bench_src.mp4
+          VF="deshake=rx=16:ry=16:blocksize=8,hqdn3d=2:1.5:3:2.5,unsharp=3:3:0.8:3:3:0.0,colorlevels=rimin=0.02:rimax=0.99:gimin=0.02:gimax=0.99:bimin=0.02:bimax=0.99,eq=brightness=0.07:contrast=1.10:saturation=1.10:gamma=1.08,colorbalance=rs=0.02:bs=-0.02"
+          S=$(date +%s)
+          ffmpeg -hide_banner -loglevel error -y -i bench_src.mp4 -vf "$VF" -c:v libx264 -crf 16 -preset veryfast -pix_fmt yuv420p -an bench_out.mp4
+          E=$(date +%s)
+          D=$((E-S))
+          {
+            echo "## bench"
+            echo "- cores: $(nproc)"
+            echo "- 60s of 1280x556 30fps took ${D}s"
+            echo "- realtime factor: $(python3 -c "print(round(60/${D},2))")x (film seconds per wall second)"
+            echo "- projection: 30 min of film = $(python3 -c "print(round(1800*${D}/60/60,1))") min of runner render"
+            echo "- note: synthetic testsrc2 source, filters identical to the real chain; x264 cost on real footage may differ"
+          } >> "$GITHUB_STEP_SUMMARY"
