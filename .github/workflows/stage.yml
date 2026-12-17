@@ -5,6 +5,9 @@ on:
       stage_no:
         description: 'stage number'
         default: '1'
+      src_url:
+        description: 'source link for this stage (falls back to the SRC_URL secret)'
+        default: ''
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -20,7 +23,9 @@ jobs:
         env:
           SRC_URL: ${{ secrets.SRC_URL }}
         run: |
-          curl -L -X POST --retry 3 --retry-delay 5 --max-time 1800 -o src.mkv "$SRC_URL"
+          U="${{ github.event.inputs.src_url }}"
+          [ -z "$U" ] && U="$SRC_URL"
+          curl -L -X POST --retry 3 --retry-delay 5 --max-time 1800 -o src.mkv "$U"
           ls -l src.mkv
           ffprobe -v error -show_entries format=duration -show_entries stream=codec_name,width,height -of default=nw=1 src.mkv
       - name: pass 1
