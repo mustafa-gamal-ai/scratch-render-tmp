@@ -19,7 +19,7 @@ jobs:
       - name: fetch source
         run: |
           case "${{ matrix.stage }}" in
-            1) U="https://temp.sh/QGcNL/stage1_src.mkv" ;;
+            1) U="https://temp.sh/skTQn/stage1_src.mkv" ;;
             2) U="https://temp.sh/EGTED/stage2_src.mkv" ;;
             3) U="https://temp.sh/YIUEH/stage3_src.mkv" ;;
             4) U="https://temp.sh/VnLBF/stage4_src.mkv" ;;
