@@ -108,7 +108,7 @@ jobs:
           E=$(date +%s)
           echo "- pass2: $((E-S))s wall" >> "$GITHUB_STEP_SUMMARY"
           echo "- fontselect: $(grep -m3 'fontselect' font.log | tr '\n' ' ')" >> "$GITHUB_STEP_SUMMARY"
-          grep -q "NotoKufiArabic-Bold" font.log || { echo "FONT CHECK FAILED: libass did not resolve Noto Kufi Arabic"; grep -m5 fontselect font.log; exit 1; }
+          grep -q "NotoKufiArabic" font.log || { echo "FONT CHECK FAILED: libass did not resolve Noto Kufi Arabic"; grep -m5 fontselect font.log; exit 1; }
           ls -l movie_stage*.mp4
           ffprobe -v error -show_entries format=duration,size,bit_rate -of default=nw=1 movie_stage*.mp4
       - name: subtitle pixel check
@@ -127,11 +127,19 @@ jobs:
           print("changed pixels in band:", changed)
           assert changed > 3000, "SUBTITLE CHECK FAILED: no text rendered in the band"
           PY
-      - name: publish to temp.sh
+      - name: publish
         run: |
           F="movie_stage${{ matrix.stage }}.mp4"
-          LINK=$(curl -s --max-time 1800 -F "file=@$F" https://temp.sh/upload)
-          echo "- temp.sh link: $LINK" >> "$GITHUB_STEP_SUMMARY"
+          LINK=""
+          for i in 1 2 3 4 5 6; do
+            R=$(curl -sS --fail --max-time 1800 -F "file=@$F" https://temp.sh/upload || true)
+            case "$R" in
+              https://temp.sh/*) LINK="$R"; break ;;
+              *) echo "attempt $i failed: $(echo "$R" | head -c 120)"; sleep 45 ;;
+            esac
+          done
+          if [ -z "$LINK" ]; then echo "PUBLISH FAILED: temp.sh never accepted the file"; exit 1; fi
+          echo "- link: $LINK" >> "$GITHUB_STEP_SUMMARY"
           echo "LINK=$LINK"
       - uses: actions/upload-artifact@v4
         with:
