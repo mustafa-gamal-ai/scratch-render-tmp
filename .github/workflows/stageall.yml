@@ -1,0 +1,140 @@
+name: stageall
+on: workflow_dispatch
+jobs:
+  render:
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [1, 2, 3, 4, 5]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core
+          pip install --quiet pillow numpy
+          fc-list :lang=ar family | sort -u | head -10
+          pip install --quiet faster-whisper
+      - name: fetch source
+        run: |
+          case "${{ matrix.stage }}" in
+            1) U="https://temp.sh/QGcNL/stage1_src.mkv" ;;
+            2) U="https://temp.sh/EGTED/stage2_src.mkv" ;;
+            3) U="https://temp.sh/YIUEH/stage3_src.mkv" ;;
+            4) U="https://temp.sh/VnLBF/stage4_src.mkv" ;;
+            5) U="https://temp.sh/MeQkh/stage5_src.mkv" ;;
+          esac
+          curl -L -X POST --retry 3 --retry-delay 5 --max-time 1800 -o src.mkv "$U"
+          ls -l src.mkv
+          ffprobe -v error -show_entries format=duration -show_entries stream=codec_name,width,height -of default=nw=1 src.mkv
+      - name: pass 1
+        run: |
+          VF="scale=1280:556,deshake=rx=16:ry=16:blocksize=8,hqdn3d=2:1.5:3:2.5,unsharp=3:3:0.8:3:3:0.0,colorlevels=rimin=0.02:rimax=0.99:gimin=0.02:gimax=0.99:bimin=0.02:bimax=0.99,eq=brightness=0.07:contrast=1.10:saturation=1.10:gamma=1.08,colorbalance=rs=0.02:bs=-0.02"
+          S=$(date +%s)
+          ffmpeg -hide_banner -loglevel warning -y -i src.mkv -vf "$VF" -c:v libx264 -crf 16 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 192k pass1.mp4
+          E=$(date +%s)
+          echo "- pass1: $((E-S))s wall" >> "$GITHUB_STEP_SUMMARY"
+      - name: keep pass 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: pass1-${{ matrix.stage }}
+          path: pass1.mp4
+          retention-days: 1
+      - name: transcript
+        run: |
+          ffmpeg -hide_banner -loglevel error -y -i src.mkv -ac 1 -ar 16000 -vn a16k.wav
+          cat > wh.py <<'PY'
+          import json, time, wave
+          import numpy as np
+          from faster_whisper import WhisperModel
+          w = wave.open("a16k.wav", "rb")
+          n = w.getnframes()
+          audio = np.frombuffer(w.readframes(n), dtype=np.int16).astype(np.float32) / 32768.0
+          print("audio samples", len(audio), "rate", w.getframerate())
+          t0 = time.time()
+          m = WhisperModel("medium", device="cpu", compute_type="int8", cpu_threads=4)
+          segs, info = m.transcribe(audio, language="en", beam_size=1, vad_filter=True)
+          res = [{"start": round(s.start,2), "end": round(s.end,2), "text": s.text.strip(),
+                  "lp": round(getattr(s,"avg_logprob",0.0),3)} for s in segs]
+          json.dump(res, open("segs.json","w"), ensure_ascii=False, indent=1)
+          print("model=medium wall=%.1fs segments=%d" % (time.time()-t0, len(res)))
+          PY
+          cat > tr.py <<'PY'
+          import json, urllib.parse, urllib.request, time
+          segs=json.load(open("segs.json"))
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+          def tr(t):
+              q=urllib.parse.urlencode({"client":"gtx","sl":"en","tl":"ar","dt":"t","q":t})
+              r=urllib.request.Request("https://translate.googleapis.com/translate_a/single?"+q, headers={"User-Agent":UA})
+              with urllib.request.urlopen(r, timeout=20) as x:
+                  j=json.loads(x.read().decode("utf-8"))
+              return "".join(p[0] for p in j[0] if p and p[0])
+          def fmt(t):
+              h=int(t//3600); m=int(t%3600//60); s=t%60
+              return "%02d:%02d:%06.3f" % (h,m,s) if False else ("%02d:%02d:%06.3f" % (h,m,s)).replace('.',',')
+          lines=[]
+          for i,s in enumerate(segs,1):
+              try: ar=tr(s["text"])
+              except Exception: ar=""
+              time.sleep(0.3)
+              lines.append("%d\n%s --> %s\n%s\u200f" % (i, fmt(s["start"]), fmt(s["end"]), (ar or s["text"]).strip()))
+          open("ar.srt","w",encoding="utf-8").write("\n\n".join(lines)+"\n")
+          print("cues", len(lines))
+          PY
+          python3 wh.py
+          python3 tr.py
+          head -12 ar.srt
+      - name: fonts
+        run: |
+          pip install --quiet fonttools
+          mkdir -p /tmp/f
+          curl -sL -o /tmp/f/var.ttf "https://github.com/google/fonts/raw/main/ofl/notokufiarabic/NotoKufiArabic%5Bwght%5D.ttf"
+          python3 - <<'PY'
+          from fontTools.ttLib import TTFont
+          from fontTools.varLib.instancer import instantiateVariableFont
+          f = TTFont("/tmp/f/var.ttf")
+          instantiateVariableFont(f, {"wght": 700}, updateFontNames=True).save("/tmp/f/NotoKufiArabic-Bold.ttf")
+          print("instanced")
+          PY
+          fc-cache -f /tmp/f
+          fc-list :lang=ar family | sort -u | head
+      - name: pass 2
+        run: |
+          VF="delogo=x=79:y=65:w=60:h=54,drawbox=x=0:y=456:w=iw:h=64:color=black@0.85:t=fill,subtitles=ar.srt:fontsdir=/tmp/f:force_style='FontName=Noto Kufi Arabic,FontSize=25,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,Alignment=2,MarginV=26'"
+          S=$(date +%s)
+          ffmpeg -hide_banner -loglevel error -y -i pass1.mp4 -vf "$VF" -c:v libx264 -b:v 1900k -pass 1 -passlogfile /tmp/ff -preset veryfast -pix_fmt yuv420p -an -f mp4 /dev/null
+          ffmpeg -hide_banner -loglevel verbose -y -i pass1.mp4 -vf "$VF" -c:v libx264 -b:v 1900k -pass 2 -passlogfile /tmp/ff -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "movie_stage${{ matrix.stage }}.mp4" 2> font.log
+          E=$(date +%s)
+          echo "- pass2: $((E-S))s wall" >> "$GITHUB_STEP_SUMMARY"
+          echo "- fontselect: $(grep -m3 'fontselect' font.log | tr '\n' ' ')" >> "$GITHUB_STEP_SUMMARY"
+          grep -q "NotoKufiArabic-Bold" font.log || { echo "FONT CHECK FAILED: libass did not resolve Noto Kufi Arabic"; grep -m5 fontselect font.log; exit 1; }
+          ls -l movie_stage*.mp4
+          ffprobe -v error -show_entries format=duration,size,bit_rate -of default=nw=1 movie_stage*.mp4
+      - name: subtitle pixel check
+        run: |
+          T=$(python3 -c "import json;d=json.load(open('segs.json'));print(int(d[len(d)//2]['start'])+1)")
+          ffmpeg -hide_banner -loglevel error -y -ss $T -i pass1.mp4 -frames:v 1 /tmp/plain.png
+          ffmpeg -hide_banner -loglevel error -y -ss $T -i "movie_stage${{ matrix.stage }}.mp4" -frames:v 1 /tmp/subbed.png
+          python3 - <<'PY'
+          from PIL import Image, ImageChops
+          import numpy as np
+          a = Image.open('/tmp/plain.png').convert('L')
+          b = Image.open('/tmp/subbed.png').convert('L')
+          band = (0, 456, a.width, 520)
+          d = np.array(ImageChops.difference(a.crop(band), b.crop(band)))
+          changed = int((d > 40).sum())
+          print("changed pixels in band:", changed)
+          assert changed > 3000, "SUBTITLE CHECK FAILED: no text rendered in the band"
+          PY
+      - name: publish to temp.sh
+        run: |
+          F="movie_stage${{ matrix.stage }}.mp4"
+          LINK=$(curl -s --max-time 1800 -F "file=@$F" https://temp.sh/upload)
+          echo "- temp.sh link: $LINK" >> "$GITHUB_STEP_SUMMARY"
+          echo "LINK=$LINK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: movie-stage-${{ matrix.stage }}
+          path: movie_stage${{ matrix.stage }}.mp4
+          retention-days: 1
